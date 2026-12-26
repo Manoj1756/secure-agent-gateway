@@ -1,0 +1,20 @@
+gateway:
+  demo-mode: true
+  rate-limit:
+    capacity: 30
+    window-seconds: 60
+    store: memory
+  audit:
+    max-entries: 500
+    kafka:
+      enabled: false
+  approval:
+    ttl-minutes: 15
+
+management:
+  tracing:
+    sampling:
+      # No collector in tests: sample nothing by default so spans are
+      # not exported to a dead endpoint. GatewayObservabilityTest
+      # overrides this to 1.0 and swaps in an in-memory exporter.
+      probability: 0.0

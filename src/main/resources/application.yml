@@ -1,0 +1,101 @@
+spring:
+  application:
+    name: secure-agent-gateway
+  # JWT issuer is supplied via the standard Spring env var
+  # SPRING_SECURITY_OAUTH2_RESOURCESERVER_JWT_ISSUER_URI
+  # (e.g. http://localhost:8081/realms/agent-gateway).
+  # Required unless gateway.demo-mode is true. It is intentionally not
+  # declared here so demo mode starts without an identity provider.
+
+  data:
+    redis:
+      # Only used when gateway.rate-limit.store=redis. The connection is
+      # lazy: memory-store runs never touch Redis.
+      host: ${SPRING_DATA_REDIS_HOST:localhost}
+      port: ${SPRING_DATA_REDIS_PORT:6379}
+      password: ${SPRING_DATA_REDIS_PASSWORD:}
+      timeout: ${SPRING_DATA_REDIS_TIMEOUT:2s}
+
+  kafka:
+    # Only used when gateway.audit.kafka.enabled=true. With streaming
+    # disabled there are no Kafka beans and no broker connection.
+    bootstrap-servers: ${SPRING_KAFKA_BOOTSTRAP_SERVERS:localhost:9092}
+    producer:
+      # acks=all + idempotence: no lost/duplicated producer retries
+      # within a session (delivery is still at-least-once overall).
+      acks: all
+      retries: 3
+      properties:
+        enable.idempotence: true
+        delivery.timeout.ms: 30000
+        request.timeout.ms: 10000
+        linger.ms: 5
+
+server:
+  port: ${PORT:8080}
+
+# Log lines carry [traceId,spanId] correlation ids when a span is
+# active, matching the traceId/spanId on audit entries and the trace
+# in Jaeger. Empty outside a request.
+logging:
+  pattern:
+    correlation: "[%X{traceId:-},%X{spanId:-}] "
+
+management:
+  endpoints:
+    web:
+      exposure:
+        # metrics/prometheus require authentication outside demo mode
+        # (see SecurityConfig); only health/info are public.
+        include: health,info,metrics,prometheus
+  tracing:
+    sampling:
+      # 1.0 = trace everything: right for demo/local. In production
+      # lower this (e.g. 0.1) or use parent-based sampling at the
+      # collector; audit entries keep their trace ids either way,
+      # but unsampled traces will not appear in Jaeger.
+      probability: ${MANAGEMENT_TRACING_SAMPLING_PROBABILITY:1.0}
+  otlp:
+    tracing:
+      # Jaeger all-in-one / OTel collector OTLP-HTTP receiver.
+      # Export is asynchronous and best-effort: with no collector
+      # running the app starts and serves normally, spans are just
+      # dropped after a logged export failure.
+      endpoint: ${MANAGEMENT_OTLP_TRACING_ENDPOINT:http://localhost:4318/v1/traces}
+  metrics:
+    tags:
+      application: ${spring.application.name}
+  health:
+    redis:
+      # Off by default so demo mode (memory store, no Redis running)
+      # does not report health DOWN. Enable when using the redis store.
+      enabled: ${GATEWAY_REDIS_HEALTH_ENABLED:false}
+
+gateway:
+  # WARNING: demo mode trusts X-Demo-* identity headers and disables JWT
+  # validation. Local development only. Never enable in production.
+  demo-mode: ${GATEWAY_DEMO_MODE:false}
+  rate-limit:
+    capacity: ${GATEWAY_RATE_LIMIT_CAPACITY:30}
+    window-seconds: ${GATEWAY_RATE_LIMIT_WINDOW_SECONDS:60}
+    # memory = per-instance (default, demo/tests need no Redis)
+    # redis  = shared across replicas, atomic Lua INCR + PEXPIRE
+    store: ${GATEWAY_RATE_LIMIT_STORE:memory}
+    key-prefix: ${GATEWAY_RATE_LIMIT_KEY_PREFIX:gateway:ratelimit:}
+    # Redis store only. false (default) = fail closed when Redis is
+    # unreachable: safer for a gateway, but a Redis outage then blocks
+    # tool calls. true = fail open (throttling lost, RBAC/approval kept).
+    fail-open: ${GATEWAY_RATE_LIMIT_FAIL_OPEN:false}
+  audit:
+    max-entries: ${GATEWAY_AUDIT_MAX_ENTRIES:500}
+    kafka:
+      # Stream audit events to Kafka in addition to the local log.
+      # Off by default: demo/tests need no broker.
+      enabled: ${GATEWAY_AUDIT_KAFKA_ENABLED:false}
+      topic: ${GATEWAY_AUDIT_KAFKA_TOPIC:gateway.audit.events}
+      # false (default): publish failures are logged, tool calls are
+      # unaffected. true (strict): await the send and surface
+      # failures as errors. See README "Kafka audit streaming".
+      fail-on-error: ${GATEWAY_AUDIT_KAFKA_FAIL_ON_ERROR:false}
+  approval:
+    ttl-minutes: ${GATEWAY_APPROVAL_TTL_MINUTES:15}
